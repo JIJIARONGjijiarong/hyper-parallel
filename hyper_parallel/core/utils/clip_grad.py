@@ -49,7 +49,6 @@ import torch
 import torch.distributed as dist
 
 from hyper_parallel.core.dtensor.placement_types import Partial
-from hyper_parallel.core.utils import communication
 
 if TYPE_CHECKING:
     from hyper_parallel.core.dtensor.layout import Layout
@@ -182,15 +181,6 @@ def _check_dense_grad_presence(present: dict[str, bool], replica_ranks: dict[str
             raise ValueError(f"Norm shard gradient presence differs across replicas: {fqn}")
 
 
-def _norm_scalar_device(parameter_device: Optional[torch.device], mesh_context: Any) -> torch.device:
-    """Keep offloaded gradients on CPU while reducing scalar norms on the mesh device."""
-    mesh = getattr(mesh_context, "device_mesh", None)
-    mesh_type = getattr(mesh, "device_type", None)
-    if mesh_type is not None:
-        return torch.device(mesh_type)
-    return parameter_device if parameter_device is not None else torch.device("cpu")
-
-
 def dense_grad_norm_sq_and_refs(model: torch.nn.Module,
                                 excluded_params: Iterable[torch.nn.Parameter],
                                 norm_shard_plan: NormShardPlan,
@@ -209,7 +199,9 @@ def dense_grad_norm_sq_and_refs(model: torch.nn.Module,
         if param.requires_grad and id(param) not in excluded_ids
     ]
     device = next(((_param_device(param)) for _, param in parameters), None)
-    device = _norm_scalar_device(device, mesh_context)
+    if device is None:
+        mesh = getattr(mesh_context, "device_mesh", None)
+        device = torch.device(getattr(mesh, "device_type", "cpu"))
     infos, reduced = _effective_dense_grads(parameters)
     refs = []
     local_sq = torch.zeros((), device=device, dtype=torch.float32)
@@ -227,7 +219,7 @@ def dense_grad_norm_sq_and_refs(model: torch.nn.Module,
     for name in getattr(getattr(mesh_context, "device_mesh", None), "mesh_dim_names", ()) or ():
         axis = mesh_context.device_mesh[name]
         if axis.size() > 1:
-            local_sq = _all_reduce_offloaded(local_sq, dist.ReduceOp.SUM, axis.get_group())
+            dist.all_reduce(local_sq, op=dist.ReduceOp.SUM, group=axis.get_group())
     return local_sq, refs
 
 
@@ -238,11 +230,8 @@ def scale_grad_refs_(refs: Iterable[torch.Tensor], coefficient: torch.Tensor) ->
         refs: Mutable dense effective gradients.
         coefficient: Shared clipping coefficient.
     """
-    coefficients = {}
     for grad in refs:
-        if grad.device not in coefficients:
-            coefficients[grad.device] = coefficient.to(grad.device)
-        grad.mul_(coefficients[grad.device])
+        grad.mul_(coefficient)
 
 
 # (id(mesh) or None, shard_dims) -> list of local grads for norm computation
@@ -330,25 +319,6 @@ def _param_device(param: torch.Tensor) -> torch.device:
     if _is_dtensor(param):
         return param._local_tensor.device  # pylint: disable=protected-access
     return param.device
-
-
-def _all_reduce_offloaded(
-    tensor: torch.Tensor, op: dist.ReduceOp, group: object,
-) -> torch.Tensor:
-    """Reduce CPU-offloaded values on the backend's communication device."""
-    original_device = tensor.device
-    if original_device.type == "cpu":
-        try:
-            backend = dist.get_backend(group)
-        except (ValueError, RuntimeError):
-            # Test doubles answer every device; reduce in place.
-            backend = None
-        device_type = communication.comm_device_type(backend)
-        if device_type is not None:
-            device_module = torch.get_device_module(device_type)
-            tensor = tensor.to(torch.device(device_type, device_module.current_device()))
-    dist.all_reduce(tensor, op=op, group=group)
-    return tensor.to(original_device)
 
 
 def _get_grad_obj(param: torch.nn.Parameter) -> Optional[torch.Tensor]:
@@ -628,6 +598,26 @@ def _get_total_norm(
     return total_p ** (1.0 / norm_type)
 
 
+def _all_reduce_maybe_offloaded(tensor, *, op, group):
+    """In-place ``dist.all_reduce`` that tolerates CPU-offloaded tensors.
+
+    With FSDP2 CPU offload the sharded gradients (and the small norm scalars
+    derived from them) live on the host, but the process group is created with
+    a device-only backend (``backend: nccl`` on GPU, ``hccl`` on NPU) that has
+    no CPU collective. Run the collective on the group's default device and
+    copy the result back in place so callers that reuse ``tensor`` afterwards
+    (accumulation, coalesce views) keep working.
+    """
+    pg_device = dist.distributed_c10d._get_pg_default_device(group)
+    if tensor.device.type != pg_device.type:
+        device_tensor = tensor.to(pg_device)
+        dist.all_reduce(device_tensor, op=op, group=group)
+        tensor.copy_(device_tensor.to(device=tensor.device, dtype=tensor.dtype))
+        return tensor
+    dist.all_reduce(tensor, op=op, group=group)
+    return tensor
+
+
 def _total_norm_inf(  # pylint: disable=R0913,R0917
     grad_groups, norm_type, mesh_cache, device, reduce_op,
 ):
@@ -638,7 +628,10 @@ def _total_norm_inf(  # pylint: disable=R0913,R0917
         if mesh_id is not None:
             mesh = mesh_cache[mesh_id]
             for dim in shard_dims:
-                local_norm = _all_reduce_offloaded(local_norm, reduce_op, mesh.get_group(dim))
+                _all_reduce_maybe_offloaded(
+                    local_norm, op=reduce_op,
+                    group=mesh.get_group(dim),
+                )
         group_norms.append(local_norm)
     if not group_norms:
         if norm_type == -math.inf:
@@ -656,7 +649,10 @@ def _total_norm_sum(grad_groups, norm_type, mesh_cache, device):
         if mesh_id is not None:
             mesh = mesh_cache[mesh_id]
             for dim in shard_dims:
-                local_val = _all_reduce_offloaded(local_val, dist.ReduceOp.SUM, mesh.get_group(dim))
+                _all_reduce_maybe_offloaded(
+                    local_val, op=dist.ReduceOp.SUM,
+                    group=mesh.get_group(dim),
+                )
         total.add_(local_val)
     return total
 
@@ -756,7 +752,7 @@ def _total_norm_fsdp2_aligned(grad_groups, norm_type, mesh_cache, device,
             local_p = torch.tensor(0.0, device=device, dtype=torch.float32)
 
         for group in sig_groups[sig]:
-            local_p = _all_reduce_offloaded(local_p, dist.ReduceOp.SUM, group)
+            _all_reduce_maybe_offloaded(local_p, op=dist.ReduceOp.SUM, group=group)
 
         total_p = total_p + local_p
 
@@ -878,7 +874,7 @@ def _coalesce_partial_reduce(  # pylint: disable=R0914
 
         for pdim, reduce_op, needs_avg in partial_info:
             group = mesh.get_group(pdim)
-            buf = _all_reduce_offloaded(buf, reduce_op, group)
+            _all_reduce_maybe_offloaded(buf, op=reduce_op, group=group)
             if needs_avg:
                 buf /= dist.get_world_size(group=group)
 
@@ -1042,29 +1038,6 @@ def _clip_grads_with_norm_(
             grad.mul_(clip_coef_clamped.to(grad.device, grad.dtype))
 
 
-def _reduce_pipeline_norm(norm: torch.Tensor, norm_type: float, group: object) -> torch.Tensor:
-    """Combine norms of disjoint stages on the group's communication device."""
-    if math.isinf(norm_type):
-        op = dist.ReduceOp.MAX if norm_type > 0 else dist.ReduceOp.MIN
-        return _all_reduce_offloaded(norm, op, group)
-    if norm_type == 0:
-        return _all_reduce_offloaded(norm, dist.ReduceOp.SUM, group)
-    power_sum = _all_reduce_offloaded(norm.pow(norm_type), dist.ReduceOp.SUM, group)
-    return power_sum.pow(1.0 / norm_type)
-
-
-def _check_finite_norm(total_norm: torch.Tensor, norm_type: float) -> None:
-    """Reject a non-finite global norm before using it to scale gradients."""
-    if torch.logical_or(total_norm.isnan(), total_norm.isinf()):
-        raise RuntimeError(
-            f"The total norm of order {norm_type} for gradients from "
-            "`parameters` is non-finite, so it cannot be clipped. To "
-            "disable this error and scale the gradients by the "
-            "non-finite norm anyway, set "
-            "`error_if_nonfinite=False`"
-        )
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -1080,7 +1053,6 @@ def clip_grad_norm_(
     foreach: Optional[bool] = None,
     *,
     parameter_layouts: Optional[Mapping[torch.nn.Parameter, "Layout"]] = None,
-    pp_group: Optional[Any] = None,
 ) -> torch.Tensor:
     """Compute and clip gradient norm for distributed models.
 
@@ -1101,8 +1073,9 @@ def clip_grad_norm_(
       using the placement's ``reduce_op`` before norm computation
     * ``Replicate`` / plain tensor -- no communication
 
-    This covers FSDP, HSDP, TP+FSDP, and combinations expressible via DTensor
-    placements. An explicit PP group adds disjoint stages before clipping.
+    This covers FSDP, HSDP, TP+FSDP, and any combination expressible
+    via DTensor placements.  PP cross-stage norm aggregation is not
+    yet handled (requires manual all-reduce across stages).
 
     Args:
         parameters: An ``nn.Module``, a single ``Tensor``, or an
@@ -1120,7 +1093,6 @@ def clip_grad_norm_(
             Layouts for local tensors. DTensor gradient/parameter layouts take
             precedence and must agree with explicit metadata. Local trainable
             parameters must be fully covered; frozen parameters are ignored.
-        pp_group: Process group joining corresponding ranks in disjoint stages.
 
     Returns:
         The total (unclipped) gradient norm as a scalar tensor,
@@ -1149,11 +1121,16 @@ def clip_grad_norm_(
         norm_grads, key_per_grad,
     )
 
-    if pp_group is not None:
-        total_norm = _reduce_pipeline_norm(total_norm, norm_type, pp_group)
-
-    if error_if_nonfinite:
-        _check_finite_norm(total_norm, norm_type)
+    if error_if_nonfinite and torch.logical_or(
+        total_norm.isnan(), total_norm.isinf()
+    ):
+        raise RuntimeError(
+            f"The total norm of order {norm_type} for gradients from "
+            "`parameters` is non-finite, so it cannot be clipped. To "
+            "disable this error and scale the gradients by the "
+            "non-finite norm anyway, set "
+            "`error_if_nonfinite=False`"
+        )
 
     if all_grads:
         # Disable foreach for dtensor-backed grads to avoid dispatch issues.
