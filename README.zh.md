@@ -47,7 +47,7 @@ HyperParallel 面向昇腾超节点提供分布式并行加速能力。针对资
 
 ## 📣 最新消息
 
-- [Nov. 26, 2026]: [HyperParallel 加速 VeOmni 昇腾训练](https://github.com/ByteDance-Seed/VeOmni)
+- [Nov, 12, 2026]: [Qwen/Qwen3-Omni-30B-A3B 模型支持](hyper_parallel/models/qwen3_omni/recipes/train.yaml)
 - [Oct. 15, 2026]: [DeepSeek-V4.1-Flash 模型支持](docs/deepseek_v41_article/README.zh.md)
 - [Oct, 9, 2026]: [moonshotai/Kimi-K2.6 模型支持](hyper_parallel/models/kimi_k26/README.zh.md)
 - [Aug. 25, 2026]: [Qwen/Qwen3-30B-A3B 模型支持](examples/training_demo/README.md#full-pretrained-model)
@@ -66,6 +66,7 @@ HyperParallel 面向昇腾超节点提供分布式并行加速能力。针对资
 | Qwen3 | [模型入口](hyper_parallel/models/qwen3) |
 | Qwen3-MoE | [recipes](hyper_parallel/models/qwen3_moe/recipes) |
 | Qwen3-VL-MoE | [模型适配](hyper_parallel/models/qwen3_vl_moe) |
+| Qwen3-Omni | [模型适配](hyper_parallel/models/qwen3_omni) |
 | Qwen3.5 Dense | [模型入口](hyper_parallel/models/qwen3_5) |
 | DeepSeek-V3 | [recipes](hyper_parallel/models/deepseek_v3/recipes) |
 | DeepSeek-V3.2 | [recipes](hyper_parallel/models/deepseek_v32/recipes) |
@@ -105,10 +106,6 @@ torchrun --standalone --nproc_per_node=8 \
 
 字段定义与解析规则见 [训练配置与组件](hyper_parallel/models/README.zh.md)。
 
-KDA/GDN 的 Ascend C 后端使用官方 fla-npu `26.10.0+feature` release。
-安装与运行时要求见 [后端说明](hyper_parallel/components/functional/README.md#linear-attention-backends)，
-并行组合与重计算配置见 [线性注意力 CP 指南](docs/guide/linear_attention_tnd_cp.md)。
-
 ### 使用 HyperParallel Core API
 
 以下示例在数据并行 DeviceMesh 上应用 `fully_shard`，实现模型参数分片：
@@ -135,15 +132,6 @@ TP、CP、EP、PP 等组合方式见 [特性使用指南](docs/guide)，公开�
 - [AI 辅助开发](./AGENTS.md) — AI 辅助开发说明
 - [社区贡献](CONTRIBUTING.zh.md) — 贡献流程、测试、评审和版本发布
 - [版本说明](./hyper_parallel_v1.0.0_release_notes.zh.md) — 版本变更记录
-
----
-
-## 版本发布
-
-HyperParallel 采用语义化版本，计划每月发布一个 Beta 版、每季度发布一个稳定版。
-发布稳定版前，维护者会评审候选版本，核实 wheel 包已按目标 glibc 版本构建，并确认完整测试套件通过。
-维护承诺、PyTorch 兼容性政策和发布验收条件见[发布流程](docs/contributing/release.zh.md)。
-已发布的 wheel 包和版本说明见 [GitHub Releases](https://github.com/mindspore-ai/hyper-parallel/releases)。
 
 ---
 

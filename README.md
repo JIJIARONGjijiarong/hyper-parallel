@@ -47,7 +47,7 @@ HyperParallel provides distributed parallel acceleration for Ascend SuperPoDs. D
 
 ## 📣 Latest News
 
-- [Nov. 26, 2026]: [HyperParallel accelerates VeOmni training on Ascend NPUs](https://github.com/ByteDance-Seed/VeOmni)
+- [Nov. 12, 2026]: [Qwen/Qwen3-Omni-30B-A3B model support](hyper_parallel/models/qwen3_omni/recipes/train.yaml)
 - [Oct. 15, 2026]: [DeepSeek-V4.1-Flash model support](docs/deepseek_v41_article/README.md)
 - [Oct. 9, 2026]: [moonshotai/Kimi-K2.6 model support](hyper_parallel/models/kimi_k26/README.md)
 - [Aug. 25, 2026]: [Qwen/Qwen3-30B-A3B model support](examples/training_demo/README.md#full-pretrained-model)
@@ -65,6 +65,7 @@ See the [model roadmap](https://github.com/mindspore-ai/hyper-parallel/issues/13
 | Qwen3 | [Model entry](hyper_parallel/models/qwen3) |
 | Qwen3-MoE | [Recipes](hyper_parallel/models/qwen3_moe/recipes) |
 | Qwen3-VL-MoE | [Model adapter](hyper_parallel/models/qwen3_vl_moe) |
+| Qwen3-Omni | [Model adapter](hyper_parallel/models/qwen3_omni) |
 | Qwen3.5 Dense | [Model entry](hyper_parallel/models/qwen3_5) |
 | DeepSeek-V3 | [Recipes](hyper_parallel/models/deepseek_v3/recipes) |
 | DeepSeek-V3.2 | [Recipes](hyper_parallel/models/deepseek_v32/recipes) |
@@ -104,10 +105,6 @@ torchrun --standalone --nproc_per_node=8 \
 
 See [Training Configuration and Components](hyper_parallel/models/README.md) for field definitions and parsing rules.
 
-KDA/GDN Ascend C backends use the official FLA-NPU `26.10.0+feature` release.
-See [backend installation](hyper_parallel/components/functional/README.md#linear-attention-backends)
-and [linear-attention CP configuration](docs/guide/linear_attention_tnd_cp.md) for supported protocols and runtime requirements.
-
 ### Use the HyperParallel Core API
 
 The following example applies `fully_shard` on a data-parallel DeviceMesh to shard model parameters:
@@ -134,16 +131,6 @@ See the [Feature Guides](docs/index.md#feature-guides) for TP, CP, EP, and PP co
 - [AI-Assisted Development](./AGENTS.md) — Instructions for AI-assisted development
 - [Contributing](CONTRIBUTING.md) — Contribution workflow, testing, review, and releases
 - [Release Notes](./hyper_parallel_v1.0.0_release_notes.md) — Version history
-
----
-
-## Releases
-
-HyperParallel uses semantic versioning and targets one beta release per month and one stable release per quarter.
-Before publishing a stable release, maintainers review the candidate, verify that its wheels build against the target
-glibc version, and confirm that the full test suite passes. The [release process](docs/contributing/release.md)
-covers the maintenance commitment, PyTorch compatibility, and release criteria.
-Published wheels and release notes are available on [GitHub Releases](https://github.com/mindspore-ai/hyper-parallel/releases).
 
 ---
 
